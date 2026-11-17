@@ -1,0 +1,4 @@
+HdmiCec:
+  command: update_bus_status
+  description: Set the emulated CEC bus to busy for Standby transmission testing
+  status: "busy"
