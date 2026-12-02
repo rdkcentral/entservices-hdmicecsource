@@ -351,15 +351,14 @@ namespace WPEFramework
     HdmiCecSourceImplementation::~HdmiCecSourceImplementation()
     {
          LOGWARN("dtor");
-
+         // Hold _instanceLock across the whole teardown (not just the final
+         // _instance = nullptr): setEnabledInternal() tears down deviceList[]/
+         // m_numberOfDevices too, which GetDeviceList() reads under this lock.
+         _instanceLock.Lock();
          if(cecEnableStatus)
          {
             setEnabledInternal(false, false);
          }
-	 // Block until any in-flight caller (e.g. GetDeviceList) holding
-         // _instanceLock has finished dereferencing _instance before we
-         // clear it; this prevents use-after-free races on the singleton.
-         _instanceLock.Lock();
          HdmiCecSourceImplementation::_instance = nullptr;
          _instanceLock.Unlock();
            if(_powerManagerPlugin)
