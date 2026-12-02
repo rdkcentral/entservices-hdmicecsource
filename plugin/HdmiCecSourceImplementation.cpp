@@ -91,6 +91,7 @@ namespace WPEFramework
         SERVICE_REGISTRATION(HdmiCecSourceImplementation, API_VERSION_NUMBER_MAJOR, API_VERSION_NUMBER_MINOR, API_VERSION_NUMBER_PATCH);
 
         HdmiCecSourceImplementation* HdmiCecSourceImplementation::_instance = nullptr;
+	Core::CriticalSection HdmiCecSourceImplementation::_instanceLock;
         static int libcecInitStatus = 0;
 
 //=========================================== HdmiCecSourceFrameListener =========================================
@@ -342,7 +343,9 @@ namespace WPEFramework
     , _registeredEventHandlers(false)
     {
         LOGWARN("ctor");
+	_instanceLock.Lock();
         HdmiCecSourceImplementation::_instance = this;
+	_instanceLock.Unlock();
     }
 
     HdmiCecSourceImplementation::~HdmiCecSourceImplementation()
@@ -353,9 +356,12 @@ namespace WPEFramework
          {
             setEnabledInternal(false, false);
          }
-
+	 // Block until any in-flight caller (e.g. GetDeviceList) holding
+         // _instanceLock has finished dereferencing _instance before we
+         // clear it; this prevents use-after-free races on the singleton.
+         _instanceLock.Lock();
          HdmiCecSourceImplementation::_instance = nullptr;
-
+         _instanceLock.Unlock();
            if(_powerManagerPlugin)
            {
                _powerManagerPlugin->Unregister(_pwrMgrNotification.baseInterface<Exchange::IPowerManager::IModeChangedNotification>());
@@ -1332,8 +1338,10 @@ namespace WPEFramework
         {   //sample servicemanager response:
             std::vector<Exchange::IHdmiCecSource::HdmiCecSourceDevices> localDevices;
             Exchange::IHdmiCecSource::HdmiCecSourceDevices actual_hdmicecdevices = {0};
+	    _instanceLock.Lock();
 	    if (!HdmiCecSourceImplementation::_instance)
 	    {
+		_instanceLock.Unlock();
                 LOGERR("GetDeviceList called while HdmiCecSourceImplementation::_instance is NULL");
                 success = false;
                 numberofdevices = 0;
@@ -1366,6 +1374,7 @@ namespace WPEFramework
 		    	LOGERR("Exception in api");
 		    	success = false;
 		    }
+		    _instanceLock.Unlock();
             deviceList = (Core::Service<RPC::IteratorType<Exchange::IHdmiCecSource::IHdmiCecSourceDeviceListIterator>>::Create<Exchange::IHdmiCecSource::IHdmiCecSourceDeviceListIterator>(localDevices));
             return Core::ERROR_NONE;
 	    }
