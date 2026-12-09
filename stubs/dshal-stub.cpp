@@ -14,6 +14,14 @@ STUB(dsDisplayInit)
 STUB(dsDisplayTerm)
 STUB(dsGetDisplaySurroundMode)
 
+int dsIsDisplayConnected(intptr_t handle, bool *connected) {
+    (void)handle;
+    if (connected) {
+        *connected = true;
+    }
+    return 0;
+}
+
 int dsGetEDIDBytes(intptr_t, unsigned char*, int* length) {
     if (length) {
         *length = 0;
@@ -31,6 +39,7 @@ int dsGetDisplay(int, int, intptr_t* handle) {
 
 STUB(dsGetDisplayAspectRatio)
 STUB(dsGetEDID)
+STUB(dsGetIgnoreEDIDStatus)
 
 STUB(dsSetAllmEnabled)
 STUB(dsGetAllmEnabled)
@@ -69,7 +78,71 @@ STUB(dsGetHostEDID)
 STUB(dsGetCPUTemperature)
 STUB(dsGetSocIDFromSDK)
 
+STUB(dsVideoDeviceInit)
+STUB(dsVideoDeviceTerm)
+STUB(dsGetVideoDevice)
+STUB(dsSetDFC)
+STUB(dsGetDFC)
+STUB(dsGetHDRCapabilities)
+STUB(dsGetSupportedVideoCodingFormats)
+STUB(dsGetVideoCodecInfo)
+STUB(dsForceDisableHDRSupport)
+STUB(dsSetFRFMode)
+STUB(dsGetFRFMode)
+STUB(dsGetCurrentDisplayframerate)
+STUB(dsSetDisplayframerate)
+STUB(dsRegisterFrameratePreChangeCB)
+STUB(dsRegisterFrameratePostChangeCB)
 STUB(dsHdmiInSelectZoomMode)
+
+STUB(dsVideoPortInit)
+STUB(dsVideoPortTerm)
+STUB(dsGetVideoPort)
+STUB(dsIsVideoPortEnabled)
+STUB(dsEnableVideoPort)
+STUB(dsIsVideoPortActive)
+STUB(dsGetResolution)
+STUB(dsGetColorDepth)
+STUB(dsSetPreferredColorDepth)
+STUB(dsGetQuantizationRange)
+STUB(dsGetColorSpace)
+STUB(dsGetHDCPStatus)
+STUB(dsGetHDCPProtocol)
+STUB(dsGetHDCPReceiverProtocol)
+STUB(dsGetHDCPCurrentProtocol)
+STUB(dsGetVideoEOTF)
+STUB(dsGetMatrixCoefficients)
+STUB(dsIsDisplaySurround)
+STUB(dsGetSurroundMode)
+STUB(dsGetCurrentOutputSettings)
+STUB(dsGetPreferredColorDepth)
+STUB(dsSetResolution)
+STUB(dsEnableHDCP)
+STUB(dsIsHDCPEnabled)
+STUB(dsGetTVHDRCapabilities)
+STUB(dsSupportedTvResolutions)
+STUB(dsSetForceDisable4KSupport)
+STUB(dsGetForceDisable4KSupport)
+STUB(dsIsOutputHDR)
+STUB(dsResetOutputToSDR)
+STUB(dsGetHdmiPreference)
+STUB(dsSetHdmiPreference)
+STUB(dsSetBackgroundColor)
+STUB(dsSetForceHDRMode)
+STUB(dsColorDepthCapabilities)
+STUB(dsRegisterHdcpStatusCallback)
+STUB(dsVideoFormatUpdateRegisterCB)
+
+STUB(dsCompositeInInit)
+STUB(dsCompositeInTerm)
+STUB(dsCompositeInGetNumberOfInputs)
+STUB(dsCompositeInGetStatus)
+STUB(dsCompositeInSelectPort)
+STUB(dsCompositeInScaleVideo)
+STUB(dsCompositeInRegisterConnectCB)
+STUB(dsCompositeInRegisterSignalChangeCB)
+STUB(dsCompositeInRegisterStatusChangeCB)
+STUB(dsCompositeInRegisterVideoModeUpdateCB)
 
 STUB(dsAudioOutRegisterConnectCB)
 STUB(dsAudioFormatUpdateRegisterCB)
