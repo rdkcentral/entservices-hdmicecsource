@@ -80,6 +80,8 @@ The HdmiCecSource plugin is a WPEFramework (Thunder) plugin that provides HDMI-C
   - Frame encoding/decoding
   - Connection management
   - Message types and structures
+  - At driver creation, selects the AIDL HDMI-CEC HAL if the Binder service manager is active and `IHdmiCec` is registered; otherwise uses the legacy RDK-V HAL.
+  - On the AIDL backend, synchronous CEC polls use a cache of observed logical addresses or a directed power-status probe to determine whether to report an acknowledgment.
 - **IARM Bus**: Inter-process communication
   - Event propagation
   - System-wide notifications
