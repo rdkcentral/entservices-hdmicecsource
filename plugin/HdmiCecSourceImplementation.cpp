@@ -126,7 +126,8 @@ namespace WPEFramework
              if(msg.physicalAddress.toString() == physical_addr.toString())
                  isDeviceActiveSource = true;
              else
-                 isDeviceActiveSource = false;
+
+		     isDeviceActiveSource = false;
              LOGINFO("ActiveSource isDeviceActiveSource status :%d \n", isDeviceActiveSource);
              HdmiCecSourceImplementation::_instance->sendActiveSourceEvent();
              HdmiCecSourceImplementation::_instance->addDevice(header.from.toInt());
