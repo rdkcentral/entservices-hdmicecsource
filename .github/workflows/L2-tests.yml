@@ -92,7 +92,7 @@ jobs:
         with:
           repository: rdkcentral/entservices-powermanager
           path: entservices-powermanager
-          ref: develop
+          ref: 00b7484797a4c168b433f0c02e81a568acda2647
 
       - name: Checkout entservices-devicesettings
         uses: actions/checkout@v3
