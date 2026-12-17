@@ -183,5 +183,3 @@ namespace WPEFramework {
 } // namespace WPEFramework
 
 
-
-
