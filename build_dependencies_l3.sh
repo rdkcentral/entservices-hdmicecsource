@@ -42,7 +42,10 @@ git clone --branch R4.4.1 https://github.com/rdkcentral/Thunder.git
 git clone --branch 4.0.8 https://github.com/rdkcentral/entservices-apis.git
 
 cd ..
-git clone --branch develop https://github.com/rdkcentral/entservices-helpers.git
+# Pinned to 1.0.6, the last helpers version known to work with the vDevice guest
+# image. Newer helpers route LOG* macros through Thunder tracing (suspected cause
+# of WPEFramework segfaulting on plugin activation).
+git clone --branch 1.0.6 https://github.com/rdkcentral/entservices-helpers.git
 cd "$GITHUB_WORKSPACE"
 
 git clone --branch 1.0.17 https://github.com/rdkcentral/entservices-testframework.git
