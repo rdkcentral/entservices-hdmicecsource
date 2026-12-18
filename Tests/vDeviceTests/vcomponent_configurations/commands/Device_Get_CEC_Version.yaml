@@ -1,6 +1,6 @@
 HdmiCec:
   command: cec_message
-  description: Inject GetCECVersion
+  description: Get CEC Version request from TV to Tuner 1
   message:
     user_defined: true
-    payload: ["0x50", "0x9F"]
+    payload: ["0x03", "0x9F"]
