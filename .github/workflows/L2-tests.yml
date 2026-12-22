@@ -127,7 +127,7 @@ jobs:
         with:
           repository: rdkcentral/entservices-testframework
           path: entservices-testframework
-          ref: 2.1.6
+          ref: 2.1.10
 
       - name: Checkout googletest
         if: steps.cache.outputs.cache-hit != 'true'
@@ -189,6 +189,10 @@ jobs:
           -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/thunder_find_curl.cmake"
           -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install/usr"
           -DMESSAGING=ON
+          -DWPEFRAMEWORK_OPENTELEMETRY=ON
+          -DW3C_TRACE_CONTEXT_ENABLED=ON
+          -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/thunder_find_curl.cmake"
+          -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install/usr"
           -DHIDE_NON_EXTERNAL_SYMBOLS=OFF
           -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install/usr"
           -DCMAKE_MODULE_PATH="$GITHUB_WORKSPACE/install/tools/cmake"
@@ -447,6 +451,7 @@ jobs:
           -I $GITHUB_WORKSPACE/entservices-testframework/Tests/headers/systemservices
           -I $GITHUB_WORKSPACE/entservices-testframework/Tests/headers/systemservices/proc
           -I $GITHUB_WORKSPACE/entservices-testframework/Tests/mocks
+          -I $GITHUB_WORKSPACE/entservices-testframework/Tests/mocks/devicesettings
           -I $GITHUB_WORKSPACE/entservices-powermanager/helpers
           -I $GITHUB_WORKSPACE/install/usr/include
           -I ./usr/include/libdrm
@@ -867,4 +872,3 @@ jobs:
             rdkL2TestResultsWithoutValgrind.json
             rdkL2TestResultsWithValgrind.json
           if-no-files-found: warn
-
