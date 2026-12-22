@@ -175,7 +175,7 @@ The plugin exposes a comprehensive JSON-RPC interface for:
 
 ### Platform Support
 - **SoCs**: Broadcom, Amlogic, Realtek, Qualcomm
-- **Devices**: STBs, Smart TVs, Streaming Devices
+- **Devices**: STBs and streaming devices running the RDK STB profile. The plugin does not activate on TV or unrecognized profiles.
 - **OS**: Linux-based RDK builds
 - **Architectures**: ARM, ARM64, x86_64
 
