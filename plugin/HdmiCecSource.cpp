@@ -34,6 +34,8 @@ namespace WPEFramework
 {
     namespace {
 
+        constexpr uint32_t HDMI_CEC_SOURCE_ROOT_TIMEOUT_MS = 5000;
+
         static Plugin::Metadata<Plugin::HdmiCecSource> metadata(
             // Version (Major, Minor, Patch)
             API_VERSION_NUMBER_MAJOR, API_VERSION_NUMBER_MINOR, API_VERSION_NUMBER_PATCH,
@@ -73,24 +75,33 @@ namespace WPEFramework
            _service = service;
            _service->AddRef();
            _service->Register(&_notification);
-           _hdmiCecSource = _service->Root<Exchange::IHdmiCecSource>(_connectionId, 5000, _T("HdmiCecSourceImplementation"));
+           _hdmiCecSource = _service->Root<Exchange::IHdmiCecSource>(_connectionId, HDMI_CEC_SOURCE_ROOT_TIMEOUT_MS, _T("HdmiCecSourceImplementation"));
 
            if(nullptr != _hdmiCecSource)
             {
-                _hdmiCecSource->Configure(service);
-                _hdmiCecSource->Register(&_notification);
-                Exchange::JHdmiCecSource::Register(*this, _hdmiCecSource);
-                LOGINFO("HdmiCecSource plugin is available. Successfully activated HdmiCecSource Plugin");
+                Core::hresult result = _hdmiCecSource->Configure(service);
+                if (result == Core::ERROR_NONE)
+                {
+                    result = _hdmiCecSource->Register(&_notification);
+                    if (result != Core::ERROR_NONE) {
+                        msg = "Failed to register HDMI CEC source notification";
+                        LOGERR("%s: %u", msg.c_str(), result);
+                        return msg;
+                    }
+                    Exchange::JHdmiCecSource::Register(*this, _hdmiCecSource);
+                    _jsonRpcMethodsRegistered = true;
+                    LOGINFO("HdmiCecSource plugin is available. Successfully activated HdmiCecSource Plugin");
+                }
+                else
+                {
+                    msg = "HdmiCecSource implementation configuration failed";
+                    LOGERR("%s", msg.c_str());
+                }
             }
             else
             {
                 msg = "HdmiCecSource plugin is not available";
                 LOGINFO("HdmiCecSource plugin is not available. Failed to activate HdmiCecSource Plugin");
-            }
-
-            if (0 != msg.length())
-            {
-                Deinitialize(service);
             }
 
            // On success return empty, to indicate there is no error text.
@@ -103,22 +114,29 @@ namespace WPEFramework
            LOGWARN("Deinitialize HdmiCecSource plugin \n");
 
            ASSERT(nullptr != service);
-           
-
-           profileType = searchRdkProfile();
-
-           if (profileType == TV || profileType == NOT_FOUND)
-           {
-                LOGINFO("Invalid profile type for STB \n");
-                return ;
+           if (_service == nullptr) {
+               LOGWARN("Deinitialize called before service initialization");
+               return;
            }
+           _service->Unregister(&_notification);
 
            // Unregister and cleanup
            if(nullptr != _hdmiCecSource)
            {
              HdmiCecSource::_notification.OnActiveSourceStatusUpdated(false);
-             _hdmiCecSource->Unregister(&_notification);
+             const Core::hresult result = _hdmiCecSource->Unregister(&_notification);
+             if (result != Core::ERROR_NONE) {
+                 LOGERR("HDMI CEC source notification unregistration failed: %u", result);
+             }
+           }
+
+           if (_jsonRpcMethodsRegistered) {
              Exchange::JHdmiCecSource::Unregister(*this);
+             _jsonRpcMethodsRegistered = false;
+           }
+
+           if(nullptr != _hdmiCecSource)
+           {
              _hdmiCecSource->Release();
              _hdmiCecSource = nullptr;
 
@@ -140,7 +158,6 @@ namespace WPEFramework
            }
 
            _connectionId = 0;
-           _service->Unregister(&_notification);
            _service->Release();
            _service = nullptr;
            LOGINFO("HdmiCecSource plugin is deactivated. Successfully deactivated HdmiCecSource Plugin");

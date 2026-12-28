@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <unistd.h>
 
@@ -331,6 +332,43 @@ class NotificationHandler : public Exchange::IHdmiCecSource::INotification {
         }
     };
 
+class ReferenceCountedNotification : public Exchange::IHdmiCecSource::INotification {
+public:
+    uint32_t AddRef() const override
+    {
+        return ++_references;
+    }
+
+    uint32_t Release() const override
+    {
+        return --_references;
+    }
+
+    BEGIN_INTERFACE_MAP(ReferenceCountedNotification)
+        INTERFACE_ENTRY(Exchange::IHdmiCecSource::INotification)
+    END_INTERFACE_MAP
+
+    void StandbyMessageReceived(const int) override
+    {
+        if (_callback) {
+            _callback();
+        }
+    }
+
+    void SetCallback(std::function<void()> callback)
+    {
+        _callback = std::move(callback);
+    }
+
+    uint32_t References() const
+    {
+        return _references.load();
+    }
+
+private:
+    mutable std::atomic<uint32_t> _references{0};
+    std::function<void()> _callback;
+};
 
 class HdmiCecSourceTest : public ::testing::Test {
 protected:
@@ -494,6 +532,19 @@ protected:
         Core::IWorkerPool::Assign(&(*workerPool));
         workerPool->Run();
     }
+
+    void UseMockHdmiCecSourceRoot()
+    {
+        ON_CALL(service, ConfigLine())
+            .WillByDefault(::testing::Return(string(R"({"root":{"mode":"Local"}})")));
+
+        ON_CALL(comLinkMock, Instantiate(::testing::_, ::testing::_, ::testing::_))
+            .WillByDefault(::testing::Invoke(
+                [&](const RPC::Object&, const uint32_t, uint32_t&) -> void* {
+                    return static_cast<Exchange::IHdmiCecSource*>(p_hdmiCecSourceMock);
+                }));
+    }
+
     virtual ~HdmiCecSourceTest() override
     {
         Core::IWorkerPool::Assign(nullptr);
@@ -1022,6 +1073,156 @@ TEST_F(HdmiCecSourceTest, DISABLED_NotSupportedPlugin)
     plugin->Deinitialize(&service);
     removeFile("/etc/device.properties");
     system("ls -lh /etc/");
+}
+
+TEST_F(HdmiCecSourceTest, InitializeConfigureFailureCleanupAndReinitialize)
+{
+    createFile("/etc/device.properties", "RDK_PROFILE=STB");
+    UseMockHdmiCecSourceRoot();
+
+    EXPECT_CALL(*p_hdmiCecSourceMock, Configure(&service))
+        .WillOnce(::testing::Return(Core::ERROR_GENERAL))
+        .WillOnce(::testing::Return(Core::ERROR_NONE));
+    EXPECT_CALL(*p_hdmiCecSourceMock, Register(::testing::_))
+        .WillOnce(::testing::Return(Core::ERROR_NONE));
+    EXPECT_CALL(*p_hdmiCecSourceMock, Unregister(::testing::_))
+        .Times(2)
+        .WillRepeatedly(::testing::Return(Core::ERROR_NONE));
+
+    EXPECT_FALSE(plugin->Initialize(&service).empty());
+    EXPECT_NE(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+    plugin->Deinitialize(&service);
+    EXPECT_NE(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+
+    EXPECT_EQ(string(""), plugin->Initialize(&service));
+    EXPECT_EQ(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+    plugin->Deinitialize(&service);
+    EXPECT_NE(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+    removeFile("/etc/device.properties");
+}
+
+TEST_F(HdmiCecSourceTest, InitializeNotificationRegisterFailureCleanupAndReinitialize)
+{
+    createFile("/etc/device.properties", "RDK_PROFILE=STB");
+    UseMockHdmiCecSourceRoot();
+
+    EXPECT_CALL(*p_hdmiCecSourceMock, Configure(&service))
+        .WillRepeatedly(::testing::Return(Core::ERROR_NONE));
+    EXPECT_CALL(*p_hdmiCecSourceMock, Register(::testing::_))
+        .WillOnce(::testing::Return(Core::ERROR_GENERAL))
+        .WillOnce(::testing::Return(Core::ERROR_NONE));
+    EXPECT_CALL(*p_hdmiCecSourceMock, Unregister(::testing::_))
+        .Times(2)
+        .WillRepeatedly(::testing::Return(Core::ERROR_NONE));
+
+    EXPECT_FALSE(plugin->Initialize(&service).empty());
+    EXPECT_NE(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+    plugin->Deinitialize(&service);
+    EXPECT_NE(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+
+    EXPECT_EQ(string(""), plugin->Initialize(&service));
+    EXPECT_EQ(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+    plugin->Deinitialize(&service);
+    EXPECT_NE(Core::ERROR_NONE, handler.Exists(_T("getEnabled")));
+    removeFile("/etc/device.properties");
+}
+
+TEST_F(HdmiCecSourceTest, ConfigurePowerManagerRegistrationFailure)
+{
+    auto& powerManager = PowerManagerMock::Mock();
+    EXPECT_CALL(powerManager, Register(::testing::A<Exchange::IPowerManager::IModeChangedNotification*>()))
+        .WillOnce(::testing::Return(Core::ERROR_GENERAL));
+    EXPECT_CALL(powerManager, Unregister(::testing::A<const Exchange::IPowerManager::IModeChangedNotification*>()))
+        .Times(0);
+
+    {
+        auto implementation = Core::ProxyType<Plugin::HdmiCecSourceImplementation>::Create();
+        EXPECT_EQ(Core::ERROR_GENERAL, implementation->Configure(&service));
+        EXPECT_FALSE(implementation->IsCecEnabled());
+    }
+
+    PowerManagerMock::Delete();
+}
+
+TEST_F(HdmiCecSourceTest, ConfigureIarmInitializationFailure)
+{
+    auto& powerManager = PowerManagerMock::Mock();
+    EXPECT_CALL(*p_iarmBusImplMock, IARM_Bus_IsConnected(::testing::_, ::testing::_))
+        .WillRepeatedly(::testing::Invoke(
+            [](const char*, int* isRegistered) {
+                *isRegistered = 0;
+                return IARM_RESULT_SUCCESS;
+            }));
+    EXPECT_CALL(*p_iarmBusImplMock, IARM_Bus_Init(::testing::_))
+        .Times(::testing::AtLeast(1))
+        .WillRepeatedly(::testing::Return(IARM_RESULT_IPCCORE_FAIL));
+    EXPECT_CALL(*p_iarmBusImplMock, IARM_Bus_Connect()).Times(0);
+    EXPECT_CALL(powerManager, Register(::testing::A<Exchange::IPowerManager::IModeChangedNotification*>())).Times(0);
+
+    {
+        auto implementation = Core::ProxyType<Plugin::HdmiCecSourceImplementation>::Create();
+        EXPECT_EQ(Core::ERROR_GENERAL, implementation->Configure(&service));
+        EXPECT_FALSE(implementation->IsCecEnabled());
+    }
+
+    PowerManagerMock::Delete();
+}
+
+TEST_F(HdmiCecSourceTest, NotificationSnapshotRetainsListenerDuringUnregister)
+{
+    auto implementation = Core::ProxyType<Plugin::HdmiCecSourceImplementation>::Create();
+    ReferenceCountedNotification removingListener;
+    ReferenceCountedNotification remainingListener;
+    uint32_t remainingCalls = 0;
+
+    removingListener.SetCallback([&]() {
+        EXPECT_EQ(Core::ERROR_NONE, implementation->Unregister(&removingListener));
+        EXPECT_EQ(1u, removingListener.References());
+    });
+    remainingListener.SetCallback([&]() {
+        ++remainingCalls;
+    });
+
+    EXPECT_EQ(Core::ERROR_NONE, implementation->Register(&removingListener));
+    EXPECT_EQ(Core::ERROR_NONE, implementation->Register(&remainingListener));
+    EXPECT_EQ(1u, removingListener.References());
+    EXPECT_EQ(1u, remainingListener.References());
+
+    implementation->SendStandbyMsgEvent(1);
+
+    EXPECT_EQ(0u, removingListener.References());
+    EXPECT_EQ(1u, remainingListener.References());
+    EXPECT_EQ(1u, remainingCalls);
+    EXPECT_EQ(Core::ERROR_NONE, implementation->Unregister(&remainingListener));
+    EXPECT_EQ(0u, remainingListener.References());
+}
+
+TEST_F(HdmiCecSourceTest, NotificationSnapshotReleasesListenersAfterThrowingCallback)
+{
+    auto implementation = Core::ProxyType<Plugin::HdmiCecSourceImplementation>::Create();
+    ReferenceCountedNotification throwingListener;
+    ReferenceCountedNotification remainingListener;
+    uint32_t remainingCalls = 0;
+
+    throwingListener.SetCallback([&]() {
+        EXPECT_EQ(Core::ERROR_NONE, implementation->Unregister(&throwingListener));
+        EXPECT_EQ(1u, throwingListener.References());
+        throw std::runtime_error("notification callback failed");
+    });
+    remainingListener.SetCallback([&]() {
+        ++remainingCalls;
+    });
+
+    EXPECT_EQ(Core::ERROR_NONE, implementation->Register(&throwingListener));
+    EXPECT_EQ(Core::ERROR_NONE, implementation->Register(&remainingListener));
+
+    EXPECT_NO_THROW(implementation->SendStandbyMsgEvent(1));
+
+    EXPECT_EQ(0u, throwingListener.References());
+    EXPECT_EQ(1u, remainingListener.References());
+    EXPECT_EQ(1u, remainingCalls);
+    EXPECT_EQ(Core::ERROR_NONE, implementation->Unregister(&remainingListener));
+    EXPECT_EQ(0u, remainingListener.References());
 }
 
 TEST_F(HdmiCecSourceInitializedTest, GetInformation)

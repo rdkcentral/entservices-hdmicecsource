@@ -149,6 +149,7 @@ namespace WPEFramework {
                 , _notification(this)
                 , _hdmiCecSource(nullptr)
                 , _connectionId(0)
+                , _jsonRpcMethodsRegistered(false)
                 {
 
                 }
@@ -178,6 +179,7 @@ namespace WPEFramework {
                 Core::Sink<Notification> _notification;
                 Exchange::IHdmiCecSource* _hdmiCecSource;
                 uint32_t _connectionId;
+                bool _jsonRpcMethodsRegistered;
         };
 	} // namespace Plugin
 } // namespace WPEFramework
