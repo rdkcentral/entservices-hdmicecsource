@@ -77,20 +77,28 @@ namespace WPEFramework
 
            if(nullptr != _hdmiCecSource)
             {
-                _hdmiCecSource->Configure(service);
-                _hdmiCecSource->Register(&_notification);
-                Exchange::JHdmiCecSource::Register(*this, _hdmiCecSource);
-                LOGINFO("HdmiCecSource plugin is available. Successfully activated HdmiCecSource Plugin");
+                Core::hresult result = _hdmiCecSource->Configure(service);
+                if (result == Core::ERROR_NONE)
+                {
+                    result = _hdmiCecSource->Register(&_notification);
+                    if (result != Core::ERROR_NONE) {
+                        msg = "Failed to register HDMI CEC source notification";
+                        LOGERR("%s: %u", msg.c_str(), result);
+                        return msg;
+                    }
+                    Exchange::JHdmiCecSource::Register(*this, _hdmiCecSource);
+                    LOGINFO("HdmiCecSource plugin is available. Successfully activated HdmiCecSource Plugin");
+                }
+                else
+                {
+                    msg = "HdmiCecSource implementation configuration failed";
+                    LOGERR("%s", msg.c_str());
+                }
             }
             else
             {
                 msg = "HdmiCecSource plugin is not available";
                 LOGINFO("HdmiCecSource plugin is not available. Failed to activate HdmiCecSource Plugin");
-            }
-
-            if (0 != msg.length())
-            {
-                Deinitialize(service);
             }
 
            // On success return empty, to indicate there is no error text.
@@ -103,22 +111,21 @@ namespace WPEFramework
            LOGWARN("Deinitialize HdmiCecSource plugin \n");
 
            ASSERT(nullptr != service);
-           
-
-           profileType = searchRdkProfile();
-
-           if (profileType == TV || profileType == NOT_FOUND)
-           {
-                LOGINFO("Invalid profile type for STB \n");
-                return ;
-           }
+           _service->Unregister(&_notification);
 
            // Unregister and cleanup
            if(nullptr != _hdmiCecSource)
            {
              HdmiCecSource::_notification.OnActiveSourceStatusUpdated(false);
-             _hdmiCecSource->Unregister(&_notification);
+             const Core::hresult result = _hdmiCecSource->Unregister(&_notification);
+             if (result != Core::ERROR_NONE) {
+                 LOGERR("HDMI CEC source notification unregistration failed: %u", result);
+             }
              Exchange::JHdmiCecSource::Unregister(*this);
+           }
+
+           if(nullptr != _hdmiCecSource)
+           {
              _hdmiCecSource->Release();
              _hdmiCecSource = nullptr;
 
@@ -140,7 +147,6 @@ namespace WPEFramework
            }
 
            _connectionId = 0;
-           _service->Unregister(&_notification);
            _service->Release();
            _service = nullptr;
            LOGINFO("HdmiCecSource plugin is deactivated. Successfully deactivated HdmiCecSource Plugin");
