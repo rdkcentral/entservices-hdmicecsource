@@ -125,7 +125,7 @@ HDMI Hardware → CEC Library → FrameListener → MessageProcessor → Impleme
 Plugin configuration is managed through:
 - `HdmiCecSource.config`: Plugin metadata and startup parameters
 - `HdmiCecSource.conf.in`: Runtime configuration template
-- CMake options: `PLUGIN_HDMICECSOURCE`, startup order settings
+- CMake options: `PLUGIN_HDMICECSOURCE`, startup order settings, `CXX_STD` (C++ standard for the plugin and implementation targets; defaults to `11` if unset or empty)
 
 ### Interface Definition
 The plugin exposes the `IHdmiCecSource` interface defined in Thunder interfaces:
@@ -168,6 +168,7 @@ The plugin uses common RDK utilities from the `helpers/` directory:
 - Feature abort responses for unsupported commands
 - Timeout handling for CEC transactions
 - IARM communication error recovery
+- Plugin initialization fails if IARM initialization, PowerManager notification registration, or HDMI CEC source notification registration fails
 - Graceful degradation when hardware unavailable
 
 ## Security Considerations
