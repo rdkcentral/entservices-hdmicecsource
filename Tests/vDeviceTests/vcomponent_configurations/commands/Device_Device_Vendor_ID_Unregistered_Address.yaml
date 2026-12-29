@@ -1,0 +1,6 @@
+HdmiCec:
+  command: cec_message
+  description: Broadcast DeviceVendorID from unregistered initiator address 15
+  message:
+    user_defined: true
+    payload: ["0xFF", "0x87", "0x12", "0x34", "0x56"]

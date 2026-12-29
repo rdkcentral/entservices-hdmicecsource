@@ -1,0 +1,2 @@
+# Optional: event tests fall back to stdlib_websocket.py when this is absent.
+websocket-client>=1.8,<2

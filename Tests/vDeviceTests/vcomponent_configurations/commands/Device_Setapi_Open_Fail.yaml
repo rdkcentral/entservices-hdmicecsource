@@ -1,6 +1,6 @@
 HdmiCec:
   command: update_device_status
-  description: Emulate HAL open failure by marking the target as faulted
+  description: Mark emulated VTV as faulted; does not inject a local HAL open failure
   device:
     name: "VTV"
     power_status: "on"
