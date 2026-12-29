@@ -22,7 +22,7 @@
 #include "ccec/Connection.hpp"
 #include "ccec/CECFrame.hpp"
 #include "ccec/MessageEncoder.hpp"
-// COM-RPC path: DeviceSettingsClientHelper provides VideoPort/Display access
+// COM-RPC path: DeviceSettings ClientHelper provides VideoPort/Display access
 // DeviceSettings HAL headers are not used here; all DeviceSettings access is COM-RPC.
 
 #include "websocket/URL.h"
