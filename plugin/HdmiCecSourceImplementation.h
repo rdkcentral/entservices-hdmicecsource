@@ -190,6 +190,10 @@ namespace WPEFramework {
             void onPowerModeChanged(const PowerState currentState, const PowerState newState);
             void registerEventHandlers();
             static HdmiCecSourceImplementation* _instance;
+	    // Guards every read/write of _instance so the singleton cannot be
+            // destroyed (and its memory freed) while another thread is in the
+            // middle of checking and dereferencing it (e.g. in GetDeviceList()).
+            static Core::CriticalSection _instanceLock;
             CECDeviceInfo_2 deviceList[16];
             pthread_cond_t m_condSig;
             pthread_mutex_t m_lock;

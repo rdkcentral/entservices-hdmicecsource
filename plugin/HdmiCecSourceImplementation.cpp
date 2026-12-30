@@ -91,6 +91,7 @@ namespace WPEFramework
         SERVICE_REGISTRATION(HdmiCecSourceImplementation, API_VERSION_NUMBER_MAJOR, API_VERSION_NUMBER_MINOR, API_VERSION_NUMBER_PATCH);
 
         HdmiCecSourceImplementation* HdmiCecSourceImplementation::_instance = nullptr;
+	Core::CriticalSection HdmiCecSourceImplementation::_instanceLock;
         static int libcecInitStatus = 0;
 
 //=========================================== HdmiCecSourceFrameListener =========================================
@@ -342,20 +343,24 @@ namespace WPEFramework
     , _registeredEventHandlers(false)
     {
         LOGWARN("ctor");
+	_instanceLock.Lock();
         HdmiCecSourceImplementation::_instance = this;
+	_instanceLock.Unlock();
     }
 
     HdmiCecSourceImplementation::~HdmiCecSourceImplementation()
     {
          LOGWARN("dtor");
-
+         // Hold _instanceLock across the whole teardown (not just the final
+         // _instance = nullptr): setEnabledInternal() tears down deviceList[]/
+         // m_numberOfDevices too, which GetDeviceList() reads under this lock.
+         _instanceLock.Lock();
          if(cecEnableStatus)
          {
             setEnabledInternal(false, false);
          }
-
          HdmiCecSourceImplementation::_instance = nullptr;
-
+         _instanceLock.Unlock();
            if(_powerManagerPlugin)
            {
                _powerManagerPlugin->Unregister(_pwrMgrNotification.baseInterface<Exchange::IPowerManager::IModeChangedNotification>());
@@ -1332,8 +1337,10 @@ namespace WPEFramework
         {   //sample servicemanager response:
             std::vector<Exchange::IHdmiCecSource::HdmiCecSourceDevices> localDevices;
             Exchange::IHdmiCecSource::HdmiCecSourceDevices actual_hdmicecdevices = {0};
+	    _instanceLock.Lock();
 	    if (!HdmiCecSourceImplementation::_instance)
 	    {
+		_instanceLock.Unlock();
                 LOGERR("GetDeviceList called while HdmiCecSourceImplementation::_instance is NULL");
                 success = false;
                 numberofdevices = 0;
@@ -1366,6 +1373,7 @@ namespace WPEFramework
 		    	LOGERR("Exception in api");
 		    	success = false;
 		    }
+		    _instanceLock.Unlock();
             deviceList = (Core::Service<RPC::IteratorType<Exchange::IHdmiCecSource::IHdmiCecSourceDeviceListIterator>>::Create<Exchange::IHdmiCecSource::IHdmiCecSourceDeviceListIterator>(localDevices));
             return Core::ERROR_NONE;
 	    }
