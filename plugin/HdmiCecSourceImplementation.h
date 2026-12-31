@@ -43,6 +43,7 @@
 
 #include <stdint.h>
 #include <mutex>
+#include <pthread.h>
 #include <condition_variable>
 
 #include "ccec/FrameListener.hpp"
@@ -200,14 +201,18 @@ namespace WPEFramework {
             virtual ~HdmiCecSourceImplementation();
             void resumeCecStack();
             void onPowerModeChanged(const PowerState currentState, const PowerState newState);
-            void registerEventHandlers();
+            Core::hresult registerEventHandlers();
             static HdmiCecSourceImplementation* _instance;
             CECDeviceInfo_2 deviceList[16];
-            pthread_cond_t m_condSig;
-            pthread_mutex_t m_lock;
-            pthread_cond_t m_condSigUpdate;
-            pthread_mutex_t m_lockUpdate;
+            std::mutex _deviceListMutex;
+            pthread_cond_t m_condSig = PTHREAD_COND_INITIALIZER;
+            pthread_mutex_t m_lock = PTHREAD_MUTEX_INITIALIZER;
+            pthread_cond_t m_condSigUpdate = PTHREAD_COND_INITIALIZER;
+            pthread_mutex_t m_lockUpdate = PTHREAD_MUTEX_INITIALIZER;
+            mutable std::mutex _cecEnableStatusMutex;
             bool cecEnableStatus;
+            bool IsCecEnabled() const;
+            void SetCecEnabled(const bool enabled);
 
             void SendStandbyMsgEvent(const int logicalAddress);
             void SendKeyPressMsgEvent(const int logicalAddress,const int keyCode);
@@ -428,6 +433,7 @@ namespace WPEFramework {
             Core::Sink<PowerManagerNotification> _pwrMgrNotification;
             bool _registeredEventHandlers;
 
+            std::list<Exchange::IHdmiCecSource::INotification*> GetRetainedNotificationListeners();
             mutable Core::CriticalSection _adminLock;
             std::list<Exchange::IHdmiCecSource::INotification*> _hdmiCecSourceNotifications;
 

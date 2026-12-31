@@ -66,6 +66,14 @@
 #define CEC_SETTING_VENDOR_ID "cecVendorId"
 
 #include <atomic>
+#include <system_error>
+
+namespace {
+
+constexpr int POWER_MANAGER_RETRY_INTERVAL_MS = 200;
+constexpr int POWER_MANAGER_RETRY_COUNT = 25;
+
+}
 
 enum {
     DEVICE_POWER_STATE_ON = 0,
@@ -99,7 +107,7 @@ namespace WPEFramework
 
 //=========================================== HdmiCecSourceFrameListener =========================================
         void HdmiCecSourceFrameListener::notify(const CECFrame &in) const {
-                const uint8_t *buf = NULL;
+                const uint8_t *buf = nullptr;
                 char strBuffer[512] = {0}; 
                 size_t len = 0;
 
@@ -229,7 +237,11 @@ namespace WPEFramework
              std::string value = "Command: SetOSDName OSDName : " + OSDName_string;
              t2_event_s("HDMI_DeviceInfo_split", (char*)value.c_str());
              if (HdmiCecSourceImplementation::_instance) {
-                 bool isOSDNameUpdated = HdmiCecSourceImplementation::_instance->deviceList[header.from.toInt()].update(msg.osdName);
+                 bool isOSDNameUpdated;
+                 {
+                     std::lock_guard<std::mutex> lock(HdmiCecSourceImplementation::_instance->_deviceListMutex);
+                     isOSDNameUpdated = HdmiCecSourceImplementation::_instance->deviceList[header.from.toInt()].update(msg.osdName);
+                 }
                  if (isOSDNameUpdated)
                      HdmiCecSourceImplementation::_instance->sendDeviceUpdateInfo(header.from.toInt());
              } else {
@@ -277,7 +289,11 @@ namespace WPEFramework
        {
              LOGINFO("Command: DeviceVendorID VendorID : %s\n",msg.vendorId.toString().c_str());
              if (HdmiCecSourceImplementation::_instance){
-                 bool isVendorIdUpdated = HdmiCecSourceImplementation::_instance->deviceList[header.from.toInt()].update(msg.vendorId);
+                 bool isVendorIdUpdated;
+                 {
+                     std::lock_guard<std::mutex> lock(HdmiCecSourceImplementation::_instance->_deviceListMutex);
+                     isVendorIdUpdated = HdmiCecSourceImplementation::_instance->deviceList[header.from.toInt()].update(msg.vendorId);
+                 }
                  if (isVendorIdUpdated)
                      HdmiCecSourceImplementation::_instance->sendDeviceUpdateInfo(header.from.toInt());
              }
@@ -366,7 +382,7 @@ namespace WPEFramework
     {
          LOGWARN("dtor");
 
-         if(cecEnableStatus)
+         if(IsCecEnabled())
          {
             try
             {
@@ -386,7 +402,12 @@ namespace WPEFramework
 
            if(_powerManagerPlugin)
            {
-               _powerManagerPlugin->Unregister(_pwrMgrNotification.baseInterface<Exchange::IPowerManager::IModeChangedNotification>());
+               if (_registeredEventHandlers) {
+                   const Core::hresult result = _powerManagerPlugin->Unregister(_pwrMgrNotification.baseInterface<Exchange::IPowerManager::IModeChangedNotification>());
+                   if (result != Core::ERROR_NONE) {
+                       LOGERR("PowerManager notification unregistration failed: %u", result);
+                   }
+               }
                _powerManagerPlugin.Reset();
            }
            _registeredEventHandlers = false;
@@ -398,19 +419,41 @@ namespace WPEFramework
            {
                auto* vp = DSHelper::AcquireSubInterface<Exchange::IDeviceSettingsVideoPort>();
                if (vp) {
-                   vp->Unregister(&_dsVideoPortNotification);
+                   const Core::hresult result = vp->Unregister(&_dsVideoPortNotification);
+                   if (result != Core::ERROR_NONE) {
+                       LOGERR("DeviceSettings video port notification unregistration failed: %u", result);
+                   }
                    vp->Release();
                }
            }
            {
                auto* disp = DSHelper::AcquireSubInterface<Exchange::IDeviceSettingsDisplay>();
                if (disp) {
-                   disp->Unregister(&_dsDisplayHotPlugNotification);
+                   const Core::hresult result = disp->Unregister(&_dsDisplayHotPlugNotification);
+                   if (result != Core::ERROR_NONE) {
+                       LOGERR("DeviceSettings display notification unregistration failed: %u", result);
+                   }
                    disp->Release();
                }
            }
            // COM-RPC path: Close DeviceSettings link
            DSHelper::Close();
+           pthread_cond_destroy(&m_condSigUpdate);
+           pthread_mutex_destroy(&m_lockUpdate);
+           pthread_cond_destroy(&m_condSig);
+           pthread_mutex_destroy(&m_lock);
+    }
+
+    bool HdmiCecSourceImplementation::IsCecEnabled() const
+    {
+        std::lock_guard<std::mutex> lock(_cecEnableStatusMutex);
+        return cecEnableStatus;
+    }
+
+    void HdmiCecSourceImplementation::SetCecEnabled(const bool enabled)
+    {
+        std::lock_guard<std::mutex> lock(_cecEnableStatusMutex);
+        cecEnableStatus = enabled;
     }
 
     Core::hresult HdmiCecSourceImplementation::Configure(PluginHost::IShell* service)
@@ -420,13 +463,17 @@ namespace WPEFramework
         PowerState pwrStateCur = WPEFramework::Exchange::IPowerManager::POWER_STATE_UNKNOWN;
         PowerState pwrStatePrev = WPEFramework::Exchange::IPowerManager::POWER_STATE_UNKNOWN;
         Core::hresult res = Core::ERROR_GENERAL;
-        string msg;
         if (Utils::IARM::init()) {
-            cecEnableStatus = false;
+            SetCecEnabled(false);
             logicalAddressDeviceType = "None";
             logicalAddress = 0xFF;
 
             InitializePowerManager(service);
+            res = registerEventHandlers();
+            if (res != Core::ERROR_NONE) {
+                LOGERR("PowerManager notification registration failed: %u", res);
+                return res;
+            }
             loadSettings();
 
             // COM-RPC path: open DeviceSettings link.
@@ -435,13 +482,15 @@ namespace WPEFramework
             DSHelper::Open(service, "HdmiCecSource");
 
             // get power state:
-            ASSERT (_powerManagerPlugin);
             if (_powerManagerPlugin){
                 res = _powerManagerPlugin->GetPowerState(pwrStateCur, pwrStatePrev);
                 if (Core::ERROR_NONE == res)
                 {
                     powerState.store((pwrStateCur == WPEFramework::Exchange::IPowerManager::POWER_STATE_ON)?0:1);
                     LOGINFO("Current state is PowerManagerPlugin: (%d) powerState :%d \n",pwrStateCur,powerState.load());
+                }
+                else {
+                    LOGERR("PowerManager GetPowerState failed: %u", res);
                 }
             }
 
@@ -457,11 +506,9 @@ namespace WPEFramework
                }
             }
         } else {
-            msg = "IARM bus is not available";
             LOGERR("IARM bus is not available. Failed to activate HdmiCecSource Plugin");
+            return Core::ERROR_GENERAL;
         }
-        ASSERT(_powerManagerPlugin);
-        registerEventHandlers();
         return Core::ERROR_NONE;
     }
 
@@ -478,7 +525,10 @@ namespace WPEFramework
         {
             auto* vp = DSHelper::AcquireSubInterface<Exchange::IDeviceSettingsVideoPort>();
             if (vp != nullptr) {
-                vp->Register("HdmiCecSource", &_dsVideoPortNotification);
+                const Core::hresult result = vp->Register("HdmiCecSource", &_dsVideoPortNotification);
+                if (result != Core::ERROR_NONE) {
+                    LOGERR("DeviceSettings video port notification registration failed: %u", result);
+                }
                 vp->Release();
             } else {
                 LOGERR("OnDeviceSettingsActivated: IDeviceSettingsVideoPort not available");
@@ -489,7 +539,10 @@ namespace WPEFramework
             auto* disp = DSHelper::AcquireSubInterface<Exchange::IDeviceSettingsDisplay>();
             if (disp != nullptr) {
                 // Register for HDMI hotplug (both connect and disconnect events)
-                disp->Register("HdmiCecSource", &_dsDisplayHotPlugNotification);
+                const Core::hresult result = disp->Register("HdmiCecSource", &_dsDisplayHotPlugNotification);
+                if (result != Core::ERROR_NONE) {
+                    LOGERR("DeviceSettings display notification registration failed: %u", result);
+                }
                 disp->Release();
             }
             else {
@@ -508,16 +561,44 @@ namespace WPEFramework
         // Config stores and port handles cleared by DSHelper::Operational(false)
     }
 
-    void HdmiCecSourceImplementation::registerEventHandlers()
+    Core::hresult HdmiCecSourceImplementation::registerEventHandlers()
     {
-        ASSERT (_powerManagerPlugin);
-    
         if(!_registeredEventHandlers && _powerManagerPlugin) {
+            const Core::hresult result = _powerManagerPlugin->Register(_pwrMgrNotification.baseInterface<Exchange::IPowerManager::IModeChangedNotification>());
+            if (result != Core::ERROR_NONE) {
+                return result;
+            }
             _registeredEventHandlers = true;
-            _powerManagerPlugin->Register(_pwrMgrNotification.baseInterface<Exchange::IPowerManager::IModeChangedNotification>());
         }
 
+        return _powerManagerPlugin ? Core::ERROR_NONE : Core::ERROR_GENERAL;
+    }
 
+    std::list<Exchange::IHdmiCecSource::INotification*> HdmiCecSourceImplementation::GetRetainedNotificationListeners()
+    {
+        std::list<Exchange::IHdmiCecSource::INotification*> notifyList;
+        size_t addedRefs = 0;
+        _adminLock.Lock();
+        try {
+            notifyList = _hdmiCecSourceNotifications;
+            for (auto* n : notifyList) {
+                n->AddRef();
+                ++addedRefs;
+            }
+        } catch (...) {
+            auto it = notifyList.begin();
+            while (addedRefs > 0) {
+                (*it)->Release();
+                ++it;
+                --addedRefs;
+            }
+            notifyList.clear();
+            _adminLock.Unlock();
+            LOGERR("Failed to snapshot HDMI CEC source notifications");
+            return notifyList;
+        }
+        _adminLock.Unlock();
+        return notifyList;
     }
 
     Core::hresult HdmiCecSourceImplementation::Register(Exchange::IHdmiCecSource::INotification* notification)
@@ -564,7 +645,6 @@ namespace WPEFramework
     }
 
     void HdmiCecSourceImplementation::addDevice(const int logicalAddress) {
-
 		if(!HdmiCecSourceImplementation::_instance)
 			return;
 
@@ -573,11 +653,19 @@ namespace WPEFramework
 			return;
 		}
 
-		if ( !(BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_deviceInfoStatus, BIT_DEVICE_PRESENT)) )
-		{
-			BIT_SET(HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_deviceInfoStatus, BIT_DEVICE_PRESENT);
-			HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_logicalAddress = LogicalAddress(logicalAddress);
-			HdmiCecSourceImplementation::_instance->m_numberOfDevices++;
+        bool added = false;
+        {
+            std::lock_guard<std::mutex> lock(_deviceListMutex);
+            if (!(BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_deviceInfoStatus, BIT_DEVICE_PRESENT)))
+            {
+                BIT_SET(HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_deviceInfoStatus, BIT_DEVICE_PRESENT);
+                HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_logicalAddress = LogicalAddress(logicalAddress);
+                HdmiCecSourceImplementation::_instance->m_numberOfDevices++;
+                added = true;
+            }
+        }
+        if (added)
+        {
 			LOGINFO("New cec logical address add notification send:  \r\n");
             std::list<Exchange::IHdmiCecSource::INotification*> notifyList;
             _adminLock.Lock();
@@ -586,7 +674,7 @@ namespace WPEFramework
                 for (auto* n : notifyList) { n->AddRef(); }
             } catch (...) {
                 _adminLock.Unlock();
-                throw;
+                return;
             }
             _adminLock.Unlock();
             for (auto* n : notifyList) {
@@ -611,10 +699,18 @@ namespace WPEFramework
             return;
         }
 
-        if (BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_deviceInfoStatus, BIT_DEVICE_PRESENT))
+        bool removed = false;
         {
-            _instance->m_numberOfDevices--;
-            _instance->deviceList[logicalAddress].clear();
+            std::lock_guard<std::mutex> lock(_deviceListMutex);
+            if (BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[logicalAddress].m_deviceInfoStatus, BIT_DEVICE_PRESENT))
+            {
+                _instance->m_numberOfDevices--;
+                _instance->deviceList[logicalAddress].clear();
+                removed = true;
+            }
+        }
+        if (removed)
+        {
             LOGINFO("Cec logical address remove notification send:  \r\n");
             std::list<Exchange::IHdmiCecSource::INotification*> notifyList;
             _adminLock.Lock();
@@ -623,7 +719,7 @@ namespace WPEFramework
                 for (auto* n : notifyList) { n->AddRef(); }
             } catch (...) {
                 _adminLock.Unlock();
-                throw;
+                return;
             }
             _adminLock.Unlock();
             for (auto* n : notifyList) {
@@ -712,7 +808,7 @@ namespace WPEFramework
                keyInfo.logicalAddr = logicalAddress;
                keyInfo.keyCode     = keyCode;
             } catch (const std::invalid_argument& e) {
-               std::cerr << "Invalid input: " << e.what() << std::endl;
+               LOGERR("Invalid input: %s", e.what());
                success.success = false;
                return Core::ERROR_GENERAL;
             }
@@ -740,7 +836,7 @@ namespace WPEFramework
        {
             bool ret = false;
 
-            if(true == cecEnableStatus)
+            if(IsCecEnabled())
             {
                 if (smConnection){
                    try
@@ -776,10 +872,9 @@ namespace WPEFramework
             LOGINFO("Connect the COM-RPC socket\n");
             _powerManagerPlugin = PowerManagerInterfaceBuilder(_T("org.rdk.PowerManager"))
                                     .withIShell(service)
-                                    .withRetryIntervalMS(200)
-                                    .withRetryCount(25)
+                                    .withRetryIntervalMS(POWER_MANAGER_RETRY_INTERVAL_MS)
+                                    .withRetryCount(POWER_MANAGER_RETRY_COUNT)
                                     .createInterface();
-            registerEventHandlers();
         }
 
        // HDMI hotplug in the COM-RPC path is handled via DSDisplayHotPlugNotification::OnDisplayHDMIHotPlug
@@ -803,7 +898,7 @@ namespace WPEFramework
                 powerState.store(DEVICE_POWER_STATE_OFF);
 
 
-            if (cecEnableStatus) {
+            if (IsCecEnabled()) {
                 pthread_mutex_lock(&m_lock);
                 pthread_cond_signal(&m_condSig);
                 pthread_mutex_unlock(&m_lock);
@@ -814,7 +909,7 @@ namespace WPEFramework
         {
             try {
                     getLogicalAddress();
-                    if(cecEnableStatus){
+                    if(IsCecEnabled()){
                         if (smConnection && logicalAddress.toInt() != LogicalAddress::UNREGISTERED) {
                             // Re-announce physical address and vendor ID on bus
                             smConnection->sendTo(LogicalAddress(LogicalAddress::BROADCAST),
@@ -1139,7 +1234,7 @@ namespace WPEFramework
         {
             LOGINFO("Entered CECEnable");
 
-            if (cecEnableStatus)
+            if (IsCecEnabled())
             {
                 LOGWARN("CEC Already Enabled");
                 return;
@@ -1175,7 +1270,7 @@ namespace WPEFramework
 
             // Rollback helper to avoid code duplication across catch blocks
             auto rollbackInitialization = [this]() {
-                cecEnableStatus = false;
+                SetCecEnabled(false);
                 
                 // Ensure any background threads know initialization failed.
                 m_updateThreadExit = true;
@@ -1216,7 +1311,10 @@ namespace WPEFramework
 
             // Clear stale devices before opening connection to prevent race with incoming CEC messages.
             removeAllCecDevices();
-            m_numberOfDevices = 0;
+            {
+                std::lock_guard<std::mutex> lock(_deviceListMutex);
+                m_numberOfDevices = 0;
+            }
 
             try
             {
@@ -1234,7 +1332,7 @@ namespace WPEFramework
             }
 			
             try {
-                cecEnableStatus = true;
+                SetCecEnabled(true);
                 LOGINFO("Command: sending GiveDevicePowerStatus \r\n");
                 smConnection->sendTo(LogicalAddress::TV, MessageEncoder().encode(GiveDevicePowerStatus()));
                 LOGINFO("Command: sending request active Source isDeviceActiveSource is set to false\r\n");
@@ -1255,8 +1353,6 @@ namespace WPEFramework
 			
             LOGWARN("Start Update thread %p", smConnection );
             m_updateThreadExit = false;
-            pthread_mutex_init(&(_instance->m_lockUpdate), NULL);
-            pthread_cond_init(&(_instance->m_condSigUpdate), NULL);
             try {
                 if (m_UpdateThread.get().joinable()) {
                     m_UpdateThread.get().join();
@@ -1268,8 +1364,6 @@ namespace WPEFramework
 
             LOGWARN("Start Thread %p", smConnection );
             m_pollThreadExit = false;
-            pthread_mutex_init(&(_instance->m_lock), NULL);
-            pthread_cond_init(&(_instance->m_condSig), NULL);
             try {
                 if (m_pollThread.get().joinable()) {
                     m_pollThread.get().join();
@@ -1286,7 +1380,7 @@ namespace WPEFramework
         {
             LOGINFO("Entered CECDisable ");
 
-            if(!cecEnableStatus)
+            if(!IsCecEnabled())
             {
                 LOGWARN("CEC Already Disabled ");
                 return;
@@ -1312,7 +1406,7 @@ namespace WPEFramework
 		        LOGERR("exception in thread join %s", e.what());
 	        }
 
-            if (smConnection != NULL)
+            if (smConnection != nullptr)
             {
                 LOGWARN("Stop Thread %p", smConnection );
 
@@ -1342,11 +1436,11 @@ namespace WPEFramework
                 delete smConnection;
                 delete msgProcessor;
                 delete msgFrameListener;
-                msgProcessor = NULL;
-                msgFrameListener = NULL;
-                smConnection = NULL;
+                msgProcessor = nullptr;
+                msgFrameListener = nullptr;
+                smConnection = nullptr;
             }
-            cecEnableStatus = false;
+            SetCecEnabled(false);
 
             if(1 == libcecInitStatus)
             {
@@ -1411,8 +1505,8 @@ namespace WPEFramework
 
         Core::hresult HdmiCecSourceImplementation::GetEnabled(bool &enabled, bool &success)
         {
-            LOGINFO("GetEnabled :%d ",cecEnableStatus);
-            enabled = cecEnableStatus;
+            enabled = IsCecEnabled();
+            LOGINFO("GetEnabled :%d ",enabled);
             success = true;
             return Core::ERROR_NONE;
         }
@@ -1461,7 +1555,7 @@ namespace WPEFramework
             unsigned int vendorIdInt = 0;
             try
             {
-                vendorIdInt = stoi(vendorid,NULL,16);
+                vendorIdInt = stoi(vendorid, nullptr, 16);
             }
             catch (const std::invalid_argument& e)
             {
@@ -1490,7 +1584,7 @@ namespace WPEFramework
             LOGINFO("PerformOTPAction ");
             bool ret = false; 
 
-            if((true == cecEnableStatus) && (cecOTPSettingEnabled == true))
+            if(IsCecEnabled() && (cecOTPSettingEnabled == true))
             {
                 if (smConnection)  {
                     try
@@ -1547,26 +1641,29 @@ namespace WPEFramework
 		    pthread_mutex_unlock(&(_instance->m_lock));
 
 		    success = true;
-		    LOGINFO("getDeviceListWrapper cached m_numberOfDevices :%d \n", HdmiCecSourceImplementation::_instance->m_numberOfDevices);
-		    try
-		    {
-		    	int i = 0;
-		    	for(i=0; i< LogicalAddress::UNREGISTERED; i++ ) {
-		    		if (BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[i].m_deviceInfoStatus, BIT_DEVICE_PRESENT)) {
-                        actual_hdmicecdevices.logicalAddress = HdmiCecSourceImplementation::_instance->deviceList[i].m_logicalAddress.toInt();
-                        actual_hdmicecdevices.osdName = HdmiCecSourceImplementation::_instance->deviceList[i].m_osdName.toString();
-                        actual_hdmicecdevices.vendorID = HdmiCecSourceImplementation::_instance->deviceList[i].m_vendorID.toString();
-                        localDevices.push_back(actual_hdmicecdevices);
+            {
+                std::lock_guard<std::mutex> lock(_deviceListMutex);
+                LOGINFO("getDeviceListWrapper cached m_numberOfDevices :%d \n", HdmiCecSourceImplementation::_instance->m_numberOfDevices);
+                try
+                {
+                    int i = 0;
+                    for(i=0; i< LogicalAddress::UNREGISTERED; i++ ) {
+                        if (BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[i].m_deviceInfoStatus, BIT_DEVICE_PRESENT)) {
+                            actual_hdmicecdevices.logicalAddress = HdmiCecSourceImplementation::_instance->deviceList[i].m_logicalAddress.toInt();
+                            actual_hdmicecdevices.osdName = HdmiCecSourceImplementation::_instance->deviceList[i].m_osdName.toString();
+                            actual_hdmicecdevices.vendorID = HdmiCecSourceImplementation::_instance->deviceList[i].m_vendorID.toString();
+                            localDevices.push_back(actual_hdmicecdevices);
+                        }
                     }
-		    	}
-		    }
-		    catch (...)
-		    {
-		    	LOGERR("Exception in api");
-                localDevices.clear();
-		    	success = false;
-		    }
-            numberofdevices = static_cast<uint32_t>(localDevices.size());
+                }
+                catch (...)
+                {
+                    LOGERR("Exception in api");
+                    localDevices.clear();
+                    success = false;
+                }
+                numberofdevices = static_cast<uint32_t>(localDevices.size());
+            }
 	        LOGINFO("GetDeviceList returning %u devices", numberofdevices);
             deviceList = (Core::Service<RPC::IteratorType<Exchange::IHdmiCecSource::IHdmiCecSourceDeviceListIterator>>::Create<Exchange::IHdmiCecSource::IHdmiCecSourceDeviceListIterator>(localDevices));
             return Core::ERROR_NONE;
@@ -1584,9 +1681,10 @@ namespace WPEFramework
 			LOGERR("HdmiCecSourceImplementation::_instance not existing");
 			return isConnected;
 		}
-		if ( !(_instance->smConnection) || logicalAddress.toInt() == LogicalAddress::UNREGISTERED || (false==cecEnableStatus)){
+        const bool cecEnabled = IsCecEnabled();
+		if ( !(_instance->smConnection) || logicalAddress.toInt() == LogicalAddress::UNREGISTERED || !cecEnabled){
 			LOGERR("Exiting from pingDeviceUpdateList _instance->smConnection:%p, logicalAddress:%d, cecEnableStatus=%d",
-					_instance->smConnection, logicalAddress.toInt(), cecEnableStatus);
+					_instance->smConnection, logicalAddress.toInt(), cecEnabled);
 			return isConnected;
 		}
 
@@ -1596,7 +1694,12 @@ namespace WPEFramework
 		}
 		catch(CECNoAckException &e)
 		{
-			if (BIT_CHECK(_instance->deviceList[idev].m_deviceInfoStatus, BIT_DEVICE_PRESENT)) {
+            bool devicePresent = false;
+            {
+                std::lock_guard<std::mutex> lock(_deviceListMutex);
+                devicePresent = BIT_CHECK(_instance->deviceList[idev].m_deviceInfoStatus, BIT_DEVICE_PRESENT);
+            }
+			if (devicePresent) {
 				LOGINFO("Device disconnected: %d \r\n",idev);
 				removeDevice (idev);
 			} else {
@@ -1619,7 +1722,12 @@ namespace WPEFramework
 
 		/* If we get ACK, then the device is present in the network*/
 		isConnected = true;
-		if ( !(BIT_CHECK(_instance->deviceList[idev].m_deviceInfoStatus, BIT_DEVICE_PRESENT)) )
+        bool devicePresent = false;
+        {
+            std::lock_guard<std::mutex> lock(_deviceListMutex);
+            devicePresent = BIT_CHECK(_instance->deviceList[idev].m_deviceInfoStatus, BIT_DEVICE_PRESENT);
+        }
+		if (!devicePresent)
 		{
 			LOGINFO("Device connected: %d \r\n",idev);
 			addDevice (idev);
@@ -1638,7 +1746,7 @@ namespace WPEFramework
 	{
 		LOGINFO("sendMessage ");
 
-		if(true == cecEnableStatus)
+		if(IsCecEnabled())
 		{
 			std::vector <unsigned char> buf;
 			buf.resize(size);
@@ -1812,14 +1920,24 @@ namespace WPEFramework
 			    LOGINFO("Starting cec device update check");
 			    for(i=0; ((i< LogicalAddress::UNREGISTERED)&&(!_instance->m_updateThreadExit)); i++ ) {
 			    	//If details are not updated. update now.
-			    	if (BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[i].m_deviceInfoStatus, BIT_DEVICE_PRESENT))
+                    bool devicePresent = false;
+                    {
+                        std::lock_guard<std::mutex> lock(_instance->_deviceListMutex);
+                        devicePresent = BIT_CHECK(HdmiCecSourceImplementation::_instance->deviceList[i].m_deviceInfoStatus, BIT_DEVICE_PRESENT);
+                    }
+                    if (devicePresent)
 			    	{
 			    		int itr = 0;
 			    		bool retry = true;
 			    		int iCounter = 0;
 			    		for (itr = 0; ((itr<5)&&(retry)); itr++){
 
-			    			if (!HdmiCecSourceImplementation::_instance->deviceList[i].m_isOSDNameUpdated){
+                        bool osdNameUpdated = false;
+                        {
+                            std::lock_guard<std::mutex> lock(_instance->_deviceListMutex);
+                            osdNameUpdated = HdmiCecSourceImplementation::_instance->deviceList[i].m_isOSDNameUpdated;
+                        }
+                            if (!osdNameUpdated){
 			    				iCounter = 0;
 			    				while ((!_instance->m_updateThreadExit) && (iCounter < (2*10))) { //sleep for 2sec.
 			    					/* Delay allows CEC device response time as per HDMI-CEC specification before requesting OSD name */
@@ -1835,7 +1953,12 @@ namespace WPEFramework
 			    				retry = false;
 			    			}
 
-			    			if (!HdmiCecSourceImplementation::_instance->deviceList[i].m_isVendorIDUpdated){
+                        bool vendorIDUpdated = false;
+                        {
+                            std::lock_guard<std::mutex> lock(_instance->_deviceListMutex);
+                            vendorIDUpdated = HdmiCecSourceImplementation::_instance->deviceList[i].m_isVendorIDUpdated;
+                        }
+                            if (!vendorIDUpdated){
 			    				iCounter = 0;
 			    				while ((!_instance->m_updateThreadExit) && (iCounter < (2*10))) { //sleep for 2sec.
 			    					/* Delay allows CEC device response time as per HDMI-CEC specification before requesting vendor ID */
@@ -1869,48 +1992,68 @@ namespace WPEFramework
     void  HdmiCecSourceImplementation::sendDeviceUpdateInfo(const int logicalAddress)
 	{
 		LOGINFO("Device info updated notification send: for logical address:%d\r\n", logicalAddress);
-        std::list<Exchange::IHdmiCecSource::INotification*>::const_iterator index(_hdmiCecSourceNotifications.begin());
-        while (index != _hdmiCecSourceNotifications.end()) {
-            (*index)->OnDeviceInfoUpdated(logicalAddress);
-            index++;
+        std::list<Exchange::IHdmiCecSource::INotification*> notifyList = GetRetainedNotificationListeners();
+        for (auto* n : notifyList) {
+            try {
+                n->OnDeviceInfoUpdated(logicalAddress);
+            } catch (...) {
+                LOGERR("Exception in OnDeviceInfoUpdated notification");
+            }
+            n->Release();
         }
 	}
 
     void HdmiCecSourceImplementation::sendActiveSourceEvent()
        {
            LOGWARN(" sendActiveSourceEvent isDeviceActiveSource: %d ",isDeviceActiveSource);
-           std::list<Exchange::IHdmiCecSource::INotification*>::const_iterator index(_hdmiCecSourceNotifications.begin());
-           while (index != _hdmiCecSourceNotifications.end()) {
-             (*index)->OnActiveSourceStatusUpdated(isDeviceActiveSource);
-             index++;
+           std::list<Exchange::IHdmiCecSource::INotification*> notifyList = GetRetainedNotificationListeners();
+           for (auto* n : notifyList) {
+               try {
+                   n->OnActiveSourceStatusUpdated(isDeviceActiveSource);
+               } catch (...) {
+                   LOGERR("Exception in OnActiveSourceStatusUpdated notification");
+               }
+               n->Release();
            }
        }
 
     void HdmiCecSourceImplementation::SendStandbyMsgEvent(const int logicalAddress)
        {
-           std::list<Exchange::IHdmiCecSource::INotification*>::const_iterator index(_hdmiCecSourceNotifications.begin());
-           while (index != _hdmiCecSourceNotifications.end()) {
-              (*index)->StandbyMessageReceived(logicalAddress);
-              index++;
+           std::list<Exchange::IHdmiCecSource::INotification*> notifyList = GetRetainedNotificationListeners();
+           for (auto* n : notifyList) {
+               try {
+                   n->StandbyMessageReceived(logicalAddress);
+               } catch (...) {
+                   LOGERR("Exception in StandbyMessageReceived notification");
+               }
+               n->Release();
            }
        }
 
     void HdmiCecSourceImplementation::SendKeyReleaseMsgEvent(const int logicalAddress)
        {
-           std::list<Exchange::IHdmiCecSource::INotification*>::const_iterator index(_hdmiCecSourceNotifications.begin());
-           while (index != _hdmiCecSourceNotifications.end()) {
-               (*index)->OnKeyReleaseEvent(logicalAddress);
-               index++;
+           std::list<Exchange::IHdmiCecSource::INotification*> notifyList = GetRetainedNotificationListeners();
+           for (auto* n : notifyList) {
+               try {
+                   n->OnKeyReleaseEvent(logicalAddress);
+               } catch (...) {
+                   LOGERR("Exception in OnKeyReleaseEvent notification");
+               }
+               n->Release();
            }
        }
 
     void HdmiCecSourceImplementation::SendKeyPressMsgEvent(const int logicalAddress,const int keyCode)
        {
-           std::list<Exchange::IHdmiCecSource::INotification*>::const_iterator index(_hdmiCecSourceNotifications.begin());
-              while (index != _hdmiCecSourceNotifications.end()) {
-                (*index)->OnKeyPressEvent(logicalAddress,keyCode);
-                index++;
-              }
+           std::list<Exchange::IHdmiCecSource::INotification*> notifyList = GetRetainedNotificationListeners();
+           for (auto* n : notifyList) {
+               try {
+                   n->OnKeyPressEvent(logicalAddress, keyCode);
+               } catch (...) {
+                   LOGERR("Exception in OnKeyPressEvent notification");
+               }
+               n->Release();
+           }
        }
 
     } // namespace Plugin
